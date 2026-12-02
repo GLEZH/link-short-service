@@ -194,6 +194,23 @@ func (s *DatabaseURLStorage) DeleteBatch(ctx context.Context, userID string, ids
 	return nil
 }
 
+// GetStats counts all stored URLs, including deleted ones, and their unique owners
+func (s *DatabaseURLStorage) GetStats(ctx context.Context) (entity.Stats, error) {
+	ctx, cancel := context.WithTimeout(ctx, storageOperationTimeout)
+	defer cancel()
+
+	var stats entity.Stats
+	err := s.db.QueryRowContext(
+		ctx,
+		"SELECT COUNT(*), COUNT(DISTINCT NULLIF(user_id, '')) FROM shortened_urls",
+	).Scan(&stats.URLs, &stats.Users)
+	if err != nil {
+		return entity.Stats{}, fmt.Errorf("get stats: %w", err)
+	}
+
+	return stats, nil
+}
+
 func buildDeleteBatchQuery(userID string, ids []string) (string, []any) {
 	args := []any{userID}
 	placeholders := make([]string, 0, len(ids))

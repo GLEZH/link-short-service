@@ -94,7 +94,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:    cfg.ServerAddress,
-		Handler: newRouter(handlers, sugar, auth.NewManager(cfg.AuthSecret)),
+		Handler: newRouter(handlers, sugar, auth.NewManager(cfg.AuthSecret), cfg.TrustedSubnet),
 	}
 	if cfg.EnableHTTPS {
 		server.TLSConfig, err = newTLSConfig(cfg.ServerAddress)
@@ -184,7 +184,7 @@ func newStorage(cfg *config.Config, db *database.DB, sugar *zap.SugaredLogger) (
 	return repository.NewURLStorage(), func() {}
 }
 
-func newRouter(handlers *handler.Handler, sugar *zap.SugaredLogger, authManager *auth.Manager) http.Handler {
+func newRouter(handlers *handler.Handler, sugar *zap.SugaredLogger, authManager *auth.Manager, trustedSubnet string) http.Handler {
 	router := chi.NewRouter()
 
 	router.NotFound(func(w http.ResponseWriter, r *http.Request) {
@@ -195,13 +195,17 @@ func newRouter(handlers *handler.Handler, sugar *zap.SugaredLogger, authManager 
 		w.WriteHeader(http.StatusBadRequest)
 	})
 
-	router.Post("/", handlers.ShortenURL)
-	router.Post("/api/shorten", handlers.ShortenURLJSON)
-	router.Post("/api/shorten/batch", handlers.ShortenURLBatch)
-	router.Get("/api/user/urls", handlers.GetUserURLs)
-	router.Delete("/api/user/urls", handlers.DeleteUserURLs)
-	router.Get("/ping", handlers.PingDB)
-	router.Get("/{id}", handlers.GetURL)
+	router.Method(http.MethodGet, "/api/internal/stats", middleware.WithTrustedSubnet(http.HandlerFunc(handlers.GetStats), trustedSubnet))
+	router.Group(func(router chi.Router) {
+		router.Use(authManager.WithAuth)
+		router.Post("/", handlers.ShortenURL)
+		router.Post("/api/shorten", handlers.ShortenURLJSON)
+		router.Post("/api/shorten/batch", handlers.ShortenURLBatch)
+		router.Get("/api/user/urls", handlers.GetUserURLs)
+		router.Delete("/api/user/urls", handlers.DeleteUserURLs)
+		router.Get("/ping", handlers.PingDB)
+		router.Get("/{id}", handlers.GetURL)
+	})
 
-	return middleware.WithLogging(middleware.WithGzip(authManager.WithAuth(router)), sugar)
+	return middleware.WithLogging(middleware.WithGzip(router), sugar)
 }

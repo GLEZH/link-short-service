@@ -15,7 +15,8 @@
     "auth_secret": "shortener-auth-secret",
     "audit_file": "",
     "audit_url": "",
-    "enable_https": false
+    "enable_https": false,
+    "trusted_subnet": ""
 }
 ```
 
@@ -25,4 +26,14 @@
 go run ./cmd/shortener -c config.json
 go run ./cmd/shortener -config=config.json -a localhost:9000
 CONFIG=config.json go run ./cmd/shortener
+```
+
+Доверенная подсеть для `GET /api/internal/stats` задаётся строкой CIDR в
+`trusted_subnet`, флагом `-t` или переменной окружения `TRUSTED_SUBNET`.
+Приоритет настроек: переменные окружения, флаги, JSON-файл, значения по умолчанию.
+Некорректный CIDR вызывает ошибку конфигурации при запуске.
+
+```bash
+go run ./cmd/shortener -t 192.168.1.0/24
+TRUSTED_SUBNET=2001:db8::/32 go run ./cmd/shortener
 ```

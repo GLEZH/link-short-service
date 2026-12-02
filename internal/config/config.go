@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 
 	env "github.com/caarlos0/env/v11"
@@ -19,6 +20,7 @@ type Config struct {
 	AuditFile       string `env:"AUDIT_FILE" json:"audit_file"`
 	AuditURL        string `env:"AUDIT_URL" json:"audit_url"`
 	EnableHTTPS     bool   `env:"ENABLE_HTTPS" json:"enable_https"`
+	TrustedSubnet   string `env:"TRUSTED_SUBNET" json:"trusted_subnet"`
 }
 
 // New parses settings from a JSON file, command-line arguments and the environment
@@ -35,6 +37,7 @@ func New(args []string) (*Config, error) {
 	flags.StringVar(&cfg.AuditFile, "audit-file", "", "path to audit log file")
 	flags.StringVar(&cfg.AuditURL, "audit-url", "", "audit server URL")
 	flags.BoolVar(&cfg.EnableHTTPS, "s", false, "enable HTTPS")
+	flags.StringVar(&cfg.TrustedSubnet, "t", "", "trusted subnet in CIDR notation")
 	flags.StringVar(&configPath, "c", "", "path to JSON configuration file")
 	flags.StringVar(&configPath, "config", "", "path to JSON configuration file")
 
@@ -54,6 +57,11 @@ func New(args []string) (*Config, error) {
 	}
 	if err := env.Parse(cfg); err != nil {
 		return nil, err
+	}
+	if cfg.TrustedSubnet != "" {
+		if _, _, err := net.ParseCIDR(cfg.TrustedSubnet); err != nil {
+			return nil, fmt.Errorf("parse trusted subnet: %w", err)
+		}
 	}
 
 	return cfg, nil

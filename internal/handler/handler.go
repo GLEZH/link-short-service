@@ -24,6 +24,7 @@ type URLStorage interface {
 	Get(ctx context.Context, id string) (entity.URL, error)
 	GetByUserID(ctx context.Context, userID string) ([]entity.URL, error)
 	DeleteBatch(ctx context.Context, userID string, ids []string) error
+	GetStats(ctx context.Context) (entity.Stats, error)
 }
 
 // Database checks database availability
@@ -295,6 +296,18 @@ func (h *Handler) GetURL(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Location", shortURL.OriginalURL)
 	w.WriteHeader(http.StatusTemporaryRedirect)
 	h.notifyAudit(r.Context(), audit.ActionFollow, shortURL.OriginalURL)
+}
+
+// GetStats returns service statistics as JSON
+func (h *Handler) GetStats(w http.ResponseWriter, r *http.Request) {
+	stats, err := h.storage.GetStats(r.Context())
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(stats)
 }
 
 // PingDB reports database availability

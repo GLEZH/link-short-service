@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/GLEZH/linkshrtservice/internal/entity"
@@ -314,5 +315,106 @@ func TestFileURLStorageClosePersistsPendingRecords(t *testing.T) {
 	}
 	if len(urls) != 1 || urls[0].OriginalURL != "https://example.com/pending" {
 		t.Fatalf("restored URLs = %+v, want pending record", urls)
+	}
+}
+
+func TestURLStorage_GetStats(t *testing.T) {
+	ctx := context.Background()
+	storage := NewURLStorage()
+	stats, err := storage.GetStats(ctx)
+	if err != nil || stats != (entity.Stats{}) {
+		t.Fatalf("empty stats = %+v, error = %v", stats, err)
+	}
+
+	urls, err := storage.SaveBatch(ctx, []entity.URL{
+		{OriginalURL: "https://example.com/1", UserID: "first"},
+		{OriginalURL: "https://example.com/2", UserID: "first"},
+		{OriginalURL: "https://example.com/3", UserID: "second"},
+		{OriginalURL: "https://example.com/legacy"},
+		{OriginalURL: "https://example.com/1", UserID: "third"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.DeleteBatch(ctx, "second", []string{urls[2].ID}); err != nil {
+		t.Fatal(err)
+	}
+	stats, err = storage.GetStats(ctx)
+	want := entity.Stats{URLs: 4, Users: 2}
+	if err != nil || stats != want {
+		t.Fatalf("stats = %+v, error = %v, want %+v", stats, err, want)
+	}
+}
+
+func TestFileURLStorage_GetStatsAfterRestore(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "urls.json")
+	storage, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	urls, err := storage.SaveBatch(ctx, []entity.URL{
+		{OriginalURL: "https://example.com/1", UserID: "first"},
+		{OriginalURL: "https://example.com/2", UserID: "first"},
+		{OriginalURL: "https://example.com/3", UserID: "second"},
+		{OriginalURL: "https://example.com/1", UserID: "third"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.DeleteBatch(ctx, "second", []string{urls[2].ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = restored.Close() })
+	for _, s := range []*FileURLStorage{storage, restored} {
+		stats, err := s.GetStats(ctx)
+		want := entity.Stats{URLs: 3, Users: 2}
+		if err != nil || stats != want {
+			t.Errorf("stats = %+v, error = %v, want %+v", stats, err, want)
+		}
+	}
+}
+
+func TestURLStorage_GetStatsConcurrent(t *testing.T) {
+	ctx := context.Background()
+	storage := NewURLStorage()
+	var workers sync.WaitGroup
+	workers.Go(func() {
+		for i := range 100 {
+			userID := fmt.Sprintf("user-%d", i)
+			if _, err := storage.SaveBatch(ctx, []entity.URL{
+				{OriginalURL: fmt.Sprintf("https://example.com/%d/1", i), UserID: userID},
+				{OriginalURL: fmt.Sprintf("https://example.com/%d/2", i), UserID: userID},
+			}); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	workers.Go(func() {
+		for range 100 {
+			stats, err := storage.GetStats(ctx)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if stats.URLs != 2*stats.Users {
+				t.Errorf("inconsistent snapshot: %+v", stats)
+				return
+			}
+		}
+	})
+	workers.Wait()
+	stats, err := storage.GetStats(ctx)
+	want := entity.Stats{URLs: 200, Users: 100}
+	if err != nil || stats != want {
+		t.Errorf("stats = %+v, error = %v, want %+v", stats, err, want)
 	}
 }

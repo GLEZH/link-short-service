@@ -257,7 +257,7 @@ func TestNewHTTPSConfig(t *testing.T) {
 }
 
 func TestNewFileConfig(t *testing.T) {
-	for _, key := range []string{"CONFIG", "SERVER_ADDRESS", "BASE_URL", "FILE_STORAGE_PATH", "DATABASE_DSN", "AUTH_SECRET", "AUDIT_FILE", "AUDIT_URL", "ENABLE_HTTPS"} {
+	for _, key := range []string{"CONFIG", "SERVER_ADDRESS", "BASE_URL", "FILE_STORAGE_PATH", "DATABASE_DSN", "AUTH_SECRET", "AUDIT_FILE", "AUDIT_URL", "ENABLE_HTTPS", "TRUSTED_SUBNET"} {
 		t.Setenv(key, "")
 	}
 	defaults := Config{ServerAddress: ":8080", BaseURL: "http://localhost:8080", AuthSecret: "shortener-auth-secret"}
@@ -329,4 +329,49 @@ func TestNewFileConfig(t *testing.T) {
 			t.Fatal("New() error = nil, want error")
 		}
 	})
+}
+
+func TestNewTrustedSubnet(t *testing.T) {
+	t.Setenv("CONFIG", "")
+	t.Setenv("TRUSTED_SUBNET", "")
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"trusted_subnet":"192.168.1.0/24"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name    string
+		args    []string
+		env     string
+		want    string
+		wantErr bool
+	}{
+		{name: "default denies access"},
+		{name: "JSON file", args: []string{"-c", path}, want: "192.168.1.0/24"},
+		{name: "flag", args: []string{"-t", "10.0.0.0/8"}, want: "10.0.0.0/8"},
+		{name: "flag overrides file", args: []string{"-t", "10.0.0.0/8", "-c", path}, want: "10.0.0.0/8"},
+		{name: "empty flag overrides file", args: []string{"-c", path, "-t="}},
+		{name: "environment", env: "2001:db8::/32", want: "2001:db8::/32"},
+		{name: "environment overrides flag and file", args: []string{"-c", path, "-t", "10.0.0.0/8"}, env: "2001:db8::/32", want: "2001:db8::/32"},
+		{name: "invalid flag", args: []string{"-t", "invalid"}, wantErr: true},
+		{name: "invalid environment", env: "192.168.1.0/33", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("TRUSTED_SUBNET", tt.env)
+			cfg, err := New(tt.args)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("New() error = nil, want error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+			if cfg.TrustedSubnet != tt.want {
+				t.Errorf("TrustedSubnet = %q, want %q", cfg.TrustedSubnet, tt.want)
+			}
+		})
+	}
 }

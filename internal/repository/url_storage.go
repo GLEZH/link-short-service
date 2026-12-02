@@ -112,6 +112,21 @@ func (s *URLStorage) GetByUserID(ctx context.Context, userID string) ([]entity.U
 	return urls, nil
 }
 
+// GetStats counts all stored URLs, including deleted ones, and their unique owners
+func (s *URLStorage) GetStats(ctx context.Context) (entity.Stats, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	users := make(map[string]struct{})
+	for _, url := range s.urls {
+		if url.UserID != "" {
+			users[url.UserID] = struct{}{}
+		}
+	}
+
+	return entity.Stats{URLs: len(s.urls), Users: len(users)}, nil
+}
+
 func compareURLIDs(a, b entity.URL) int {
 	aID, aErr := strconv.Atoi(a.ID)
 	bID, bErr := strconv.Atoi(b.ID)

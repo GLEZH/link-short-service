@@ -20,7 +20,7 @@ func exampleRouter() http.Handler {
 		log,
 		nil,
 	)
-	return newRouter(handlers, log, auth.NewManager("example-secret"))
+	return newRouter(handlers, log, auth.NewManager("example-secret"), "")
 }
 
 func Example_textEndpoints() {
