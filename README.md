@@ -83,6 +83,18 @@ ENABLE_HTTPS=true go run ./cmd/shortener -b https://localhost:8080
 
 По умолчанию сервер работает по HTTP.
 
+## gRPC
+
+На том же адресе и порту доступны методы `ShortenURL`, `ExpandURL` и
+`ListUserURLs` сервиса `shortener.ShortenerService`. HTTP и gRPC используют общие
+настройки, хранилище, аудит и JWT. Флаг `-s` включает TLS для обоих протоколов.
+
+Токен передаётся в metadata `authorization: Bearer <JWT>`. Если токена нет или он
+некорректен, сервер создаёт нового пользователя и возвращает его токен в
+заголовке ответа `authorization`, так же как HTTP выдаёт cookie `auth_token`.
+Токены HTTP и gRPC взаимозаменяемы. Контракт, коды ошибок и пример Go-клиента
+описаны в [api/README.md](api/README.md).
+
 ## Статистика сервиса
 
 `GET /api/internal/stats` возвращает JSON с количеством сокращённых URL (`urls`)

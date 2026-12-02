@@ -19,6 +19,7 @@ import (
 	"github.com/GLEZH/linkshrtservice/internal/handler"
 	"github.com/GLEZH/linkshrtservice/internal/middleware"
 	"github.com/GLEZH/linkshrtservice/internal/repository"
+	"github.com/GLEZH/linkshrtservice/internal/service"
 	"github.com/go-chi/chi/v5"
 	"go.uber.org/zap"
 )
@@ -77,7 +78,8 @@ func main() {
 		auditPublisher.Subscribe(audit.NewHTTPObserver(cfg.AuditURL, nil))
 	}
 
-	handlers := handler.New(cfg.BaseURL, storage, sugar, db, auditPublisher)
+	shortener := service.New(cfg.BaseURL, storage, auditPublisher)
+	handlers := handler.NewWithService(shortener, storage, sugar, db)
 	defer func() {
 		if err := handlers.Close(); err != nil {
 			sugar.Errorw("close handlers", "error", err)
@@ -92,17 +94,12 @@ func main() {
 		"enable_https", cfg.EnableHTTPS,
 	)
 
-	server := &http.Server{
-		Addr:    cfg.ServerAddress,
-		Handler: newRouter(handlers, sugar, auth.NewManager(cfg.AuthSecret), cfg.TrustedSubnet),
+	server, rpcServer, err := newServer(cfg, handlers, shortener, sugar)
+	if err != nil {
+		sugar.Errorw("init server", "error", err)
+		return
 	}
-	if cfg.EnableHTTPS {
-		server.TLSConfig, err = newTLSConfig(cfg.ServerAddress)
-		if err != nil {
-			sugar.Errorw("init TLS", "error", err)
-			return
-		}
-	}
+	defer rpcServer.Stop()
 	shutdownCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT)
 	defer stop()
 

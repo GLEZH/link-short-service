@@ -54,15 +54,33 @@ func (m *Manager) WithAuth(next http.Handler) http.Handler {
 }
 
 func (m *Manager) setNewUserCookie(w http.ResponseWriter) (string, error) {
-	userID, err := newUserID()
+	userID, token, err := m.newUserToken()
 	if err != nil {
 		return "", err
 	}
-	if err = m.setCookie(w, userID); err != nil {
-		return "", err
-	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     CookieName,
+		Value:    token,
+		Path:     "/",
+		Expires:  time.Now().Add(tokenTTL),
+		HttpOnly: true,
+	})
 
 	return userID, nil
+}
+
+// newUserToken registers a new user and signs a token for it
+func (m *Manager) newUserToken() (string, string, error) {
+	userID, err := newUserID()
+	if err != nil {
+		return "", "", err
+	}
+	token, err := m.BuildToken(userID)
+	if err != nil {
+		return "", "", err
+	}
+
+	return userID, token, nil
 }
 
 func (m *Manager) userIDFromRequest(r *http.Request) (string, error) {
@@ -72,22 +90,6 @@ func (m *Manager) userIDFromRequest(r *http.Request) (string, error) {
 	}
 
 	return m.ParseUserID(cookie.Value)
-}
-
-func (m *Manager) setCookie(w http.ResponseWriter, userID string) error {
-	token, err := m.BuildToken(userID)
-	if err != nil {
-		return err
-	}
-
-	http.SetCookie(w, &http.Cookie{
-		Name:     CookieName,
-		Value:    token,
-		Path:     "/",
-		Expires:  time.Now().Add(tokenTTL),
-		HttpOnly: true,
-	})
-	return nil
 }
 
 // BuildToken creates a signed token for a user
