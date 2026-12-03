@@ -845,6 +845,7 @@ func TestRouterStats(t *testing.T) {
 		{name: "untrusted client", subnet: "192.168.1.0/24", ip: "192.168.2.10", want: http.StatusForbidden},
 		{name: "missing IP", subnet: "192.168.1.0/24", want: http.StatusForbidden},
 		{name: "disabled by default", ip: "192.168.1.10", want: http.StatusForbidden},
+		{name: "disabled without IP", want: http.StatusForbidden},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

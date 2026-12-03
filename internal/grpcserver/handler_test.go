@@ -13,7 +13,6 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type failedStorage struct {
@@ -54,11 +53,11 @@ func TestHandlerErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			h := &Handler{shortener: service.New("http://localhost:8080", failedStorage{err: tt.err}, nil), log: zap.NewNop().Sugar()}
 			ctx := auth.WithUserID(context.Background(), "owner")
-			shorten := &pb.URLShortenRequest{Url: "https://example.com"}
-			expand := &pb.URLExpandRequest{Id: "1"}
+			shorten := pb.URLShortenRequest_builder{Url: "https://example.com"}.Build()
+			expand := pb.URLExpandRequest_builder{Id: "1"}.Build()
 			_, shortenErr := h.ShortenURL(ctx, shorten)
 			_, expandErr := h.ExpandURL(ctx, expand)
-			_, listErr := h.ListUserURLs(ctx, &emptypb.Empty{})
+			_, listErr := h.ListUserURLs(ctx, pb.ListUserURLsRequest_builder{}.Build())
 			for _, err := range []error{shortenErr, expandErr, listErr} {
 				if status.Code(err) != tt.want {
 					t.Errorf("error = %v, want code %v", err, tt.want)

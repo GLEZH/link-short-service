@@ -99,7 +99,7 @@ func main() {
 		sugar.Errorw("init server", "error", err)
 		return
 	}
-	defer rpcServer.Stop()
+	defer rpcServer.GracefulStop()
 	shutdownCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT)
 	defer stop()
 
@@ -192,7 +192,13 @@ func newRouter(handlers *handler.Handler, sugar *zap.SugaredLogger, authManager 
 		w.WriteHeader(http.StatusBadRequest)
 	})
 
-	router.Method(http.MethodGet, "/api/internal/stats", middleware.WithTrustedSubnet(http.HandlerFunc(handlers.GetStats), trustedSubnet))
+	if trustedSubnet == "" {
+		router.Get("/api/internal/stats", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+		})
+	} else {
+		router.With(middleware.WithTrustedSubnet(trustedSubnet)).Get("/api/internal/stats", handlers.GetStats)
+	}
 	router.Group(func(router chi.Router) {
 		router.Use(authManager.WithAuth)
 		router.Post("/", handlers.ShortenURL)

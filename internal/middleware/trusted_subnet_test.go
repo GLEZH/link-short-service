@@ -40,7 +40,7 @@ func TestWithTrustedSubnet(t *testing.T) {
 			request.Header.Set("X-Forwarded-For", "192.168.1.10")
 			request.RemoteAddr = "192.168.1.10:12345"
 			recorder := httptest.NewRecorder()
-			WithTrustedSubnet(next, tt.subnet).ServeHTTP(recorder, request)
+			WithTrustedSubnet(tt.subnet)(next).ServeHTTP(recorder, request)
 			if recorder.Code != tt.want {
 				t.Errorf("status = %d, want %d", recorder.Code, tt.want)
 			}

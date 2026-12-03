@@ -9,7 +9,6 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 // Shortener provides transport-independent URL operations
@@ -34,7 +33,8 @@ func (h *Handler) ShortenURL(ctx context.Context, request *pb.URLShortenRequest)
 	result, err := h.shortener.ShortenURL(ctx, request.GetUrl())
 	if err != nil {
 		if errors.Is(err, entity.ErrURLAlreadyExists) {
-			conflict, detailErr := status.New(codes.AlreadyExists, "url already exists").WithDetails(&pb.URLShortenResponse{Result: result})
+			response := pb.URLShortenResponse_builder{Result: result}.Build()
+			conflict, detailErr := status.New(codes.AlreadyExists, "url already exists").WithDetails(response)
 			if detailErr != nil {
 				return nil, h.statusError(detailErr)
 			}
@@ -43,7 +43,7 @@ func (h *Handler) ShortenURL(ctx context.Context, request *pb.URLShortenRequest)
 		return nil, h.statusError(err)
 	}
 
-	return &pb.URLShortenResponse{Result: result}, nil
+	return pb.URLShortenResponse_builder{Result: result}.Build(), nil
 }
 
 // ExpandURL returns the original URL for a short ID
@@ -53,24 +53,24 @@ func (h *Handler) ExpandURL(ctx context.Context, request *pb.URLExpandRequest) (
 		return nil, h.statusError(err)
 	}
 
-	return &pb.URLExpandResponse{Result: result}, nil
+	return pb.URLExpandResponse_builder{Result: result}.Build(), nil
 }
 
 // ListUserURLs returns URLs owned by the authenticated user
-func (h *Handler) ListUserURLs(ctx context.Context, _ *emptypb.Empty) (*pb.UserURLsResponse, error) {
+func (h *Handler) ListUserURLs(ctx context.Context, _ *pb.ListUserURLsRequest) (*pb.UserURLsResponse, error) {
 	urls, err := h.shortener.ListUserURLs(ctx)
 	if err != nil {
 		return nil, h.statusError(err)
 	}
 	data := make([]*pb.URLData, 0, len(urls))
 	for _, url := range urls {
-		data = append(data, &pb.URLData{
+		data = append(data, pb.URLData_builder{
 			ShortUrl:    h.shortener.ShortURL(url.ID),
 			OriginalUrl: url.OriginalURL,
-		})
+		}.Build())
 	}
 
-	return &pb.UserURLsResponse{Url: data}, nil
+	return pb.UserURLsResponse_builder{Url: data}.Build(), nil
 }
 
 func (h *Handler) statusError(err error) error {

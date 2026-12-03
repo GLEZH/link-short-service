@@ -27,7 +27,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type mixedTestServer struct {
@@ -54,7 +53,7 @@ func startMixedTestServer(t *testing.T, storage handler.URLStorage, enableTLS bo
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(rpcServer.Stop)
+	t.Cleanup(rpcServer.GracefulStop)
 	addresses := make(chan string, 1)
 	server.BaseContext = func(listener net.Listener) context.Context {
 		addresses <- listener.Addr().String()
@@ -146,14 +145,14 @@ func TestHTTPAndGRPC(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			authCtx := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+cookie.Value)
-			list, err := s.client.ListUserURLs(authCtx, &emptypb.Empty{})
+			list, err := s.client.ListUserURLs(authCtx, pb.ListUserURLsRequest_builder{}.Build())
 			if err != nil {
 				t.Fatal(err)
 			}
 			if len(list.GetUrl()) != 1 || list.GetUrl()[0].GetShortUrl() != httpShorten.Result || list.GetUrl()[0].GetOriginalUrl() != "https://example.com/http" {
 				t.Fatalf("gRPC list of HTTP URLs = %v", list)
 			}
-			shorten := &pb.URLShortenRequest{Url: "  https://example.com/grpc  "}
+			shorten := pb.URLShortenRequest_builder{Url: "  https://example.com/grpc  "}.Build()
 			shortened, err := s.client.ShortenURL(authCtx, shorten)
 			if err != nil {
 				t.Fatal(err)
@@ -161,7 +160,7 @@ func TestHTTPAndGRPC(t *testing.T) {
 			if shortened.GetResult() != "http://short.example.com/2" {
 				t.Fatalf("gRPC short URL = %q", shortened.GetResult())
 			}
-			expand := &pb.URLExpandRequest{Id: "1"}
+			expand := pb.URLExpandRequest_builder{Id: "1"}.Build()
 			expanded, err := s.client.ExpandURL(authCtx, expand)
 			if err != nil || expanded.GetResult() != "https://example.com/http" {
 				t.Fatalf("gRPC expansion of HTTP URL = %v, error = %v", expanded, err)
@@ -199,7 +198,7 @@ func TestHTTPAndGRPC(t *testing.T) {
 				t.Fatal(err)
 			}
 			otherCtx := metadata.AppendToOutgoingContext(ctx, "authorization", otherToken)
-			otherList, err := s.client.ListUserURLs(otherCtx, &emptypb.Empty{})
+			otherList, err := s.client.ListUserURLs(otherCtx, pb.ListUserURLsRequest_builder{}.Build())
 			if err != nil || len(otherList.GetUrl()) != 0 {
 				t.Fatalf("another user's list = %v, error = %v", otherList, err)
 			}
@@ -219,7 +218,7 @@ func TestHTTPAndGRPC(t *testing.T) {
 				t.Fatalf("anonymous expansion = %v, error = %v", anonymousExpanded, err)
 			}
 			var header metadata.MD
-			anonymous := &pb.URLShortenRequest{Url: "https://example.com/anonymous"}
+			anonymous := pb.URLShortenRequest_builder{Url: "https://example.com/anonymous"}.Build()
 			if _, err := s.client.ShortenURL(ctx, anonymous, grpc.Header(&header)); err != nil {
 				t.Fatalf("anonymous shorten error = %v", err)
 			}
@@ -228,7 +227,7 @@ func TestHTTPAndGRPC(t *testing.T) {
 				t.Fatalf("issued authorization = %v, want one token", issued)
 			}
 			anonymousCtx := metadata.AppendToOutgoingContext(ctx, auth.MetadataKey, issued[0])
-			anonymousList, err := s.client.ListUserURLs(anonymousCtx, &emptypb.Empty{})
+			anonymousList, err := s.client.ListUserURLs(anonymousCtx, pb.ListUserURLsRequest_builder{}.Build())
 			if err != nil || len(anonymousList.GetUrl()) != 1 || anonymousList.GetUrl()[0].GetOriginalUrl() != anonymous.GetUrl() {
 				t.Fatalf("list of the issued user = %v, error = %v", anonymousList, err)
 			}
@@ -237,10 +236,10 @@ func TestHTTPAndGRPC(t *testing.T) {
 				t.Fatal(err)
 			}
 			emptyUserCtx := metadata.AppendToOutgoingContext(ctx, auth.MetadataKey, emptyUserToken)
-			if _, err := s.client.ListUserURLs(emptyUserCtx, &emptypb.Empty{}); status.Code(err) != codes.Unauthenticated {
+			if _, err := s.client.ListUserURLs(emptyUserCtx, pb.ListUserURLsRequest_builder{}.Build()); status.Code(err) != codes.Unauthenticated {
 				t.Errorf("token without user error = %v, want Unauthenticated", err)
 			}
-			_, err = s.client.ShortenURL(authCtx, &pb.URLShortenRequest{})
+			_, err = s.client.ShortenURL(authCtx, pb.URLShortenRequest_builder{}.Build())
 			if status.Code(err) != codes.InvalidArgument {
 				t.Errorf("empty URL error = %v, want InvalidArgument", err)
 			}
@@ -248,7 +247,7 @@ func TestHTTPAndGRPC(t *testing.T) {
 				id   string
 				want codes.Code
 			}{{id: "", want: codes.InvalidArgument}, {id: "missing", want: codes.NotFound}} {
-				expand.Id = tt.id
+				expand.SetId(tt.id)
 				_, err := s.client.ExpandURL(authCtx, expand)
 				if status.Code(err) != tt.want {
 					t.Errorf("ExpandURL(%q) error = %v, want %v", tt.id, err, tt.want)
@@ -261,7 +260,7 @@ func TestHTTPAndGRPC(t *testing.T) {
 			if err := storage.DeleteBatch(ctx, owner, []string{"2"}); err != nil {
 				t.Fatal(err)
 			}
-			expand.Id = "2"
+			expand.SetId("2")
 			_, err = s.client.ExpandURL(authCtx, expand)
 			if status.Code(err) != codes.NotFound {
 				t.Errorf("deleted URL error = %v, want NotFound", err)
@@ -304,7 +303,7 @@ func TestGRPCShutdown(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			ctx = metadata.AppendToOutgoingContext(ctx, "authorization", token)
-			expand := &pb.URLExpandRequest{Id: "1"}
+			expand := pb.URLExpandRequest_builder{Id: "1"}.Build()
 			requestErrors := make(chan error, 1)
 			go func() {
 				_, err := s.client.ExpandURL(ctx, expand)
