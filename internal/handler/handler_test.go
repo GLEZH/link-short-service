@@ -49,6 +49,10 @@ func (s brokenStorage) DeleteBatch(ctx context.Context, userID string, ids []str
 	return errors.New("delete batch failed")
 }
 
+func (s brokenStorage) GetStats(ctx context.Context) (entity.Stats, error) {
+	return entity.Stats{}, errors.New("get stats failed")
+}
+
 func TestShortenURL_InternalError(t *testing.T) {
 	core, logs := observer.New(zapcore.InfoLevel)
 	handlers := New("http://localhost:8080", brokenStorage{}, zap.New(core).Sugar(), nil)
@@ -72,6 +76,23 @@ func TestShortenURL_InternalError(t *testing.T) {
 
 	if logs.Len() != 1 {
 		t.Fatalf("logs count = %d, want 1", logs.Len())
+	}
+}
+
+func TestGetStats_InternalError(t *testing.T) {
+	core, logs := observer.New(zapcore.InfoLevel)
+	handlers := New("http://localhost:8080", brokenStorage{}, zap.New(core).Sugar(), nil)
+	t.Cleanup(func() { _ = handlers.Close() })
+	recorder := httptest.NewRecorder()
+	handlers.GetStats(recorder, httptest.NewRequest(http.MethodGet, "/api/internal/stats", nil))
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
+	}
+	if recorder.Body.Len() != 0 {
+		t.Errorf("body = %q, want empty", recorder.Body.String())
+	}
+	if logs.Len() != 1 {
+		t.Errorf("logs count = %d, want 1", logs.Len())
 	}
 }
 

@@ -8,22 +8,20 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"time"
 
-	"github.com/GLEZH/linkshrtservice/internal/audit"
 	"github.com/GLEZH/linkshrtservice/internal/auth"
 	"github.com/GLEZH/linkshrtservice/internal/entity"
+	"github.com/GLEZH/linkshrtservice/internal/service"
 	"github.com/go-chi/chi/v5"
 	"go.uber.org/zap"
 )
 
-// URLStorage stores and retrieves shortened URLs
+// URLStorage stores shortened URLs and serves HTTP-only operations:
+// asynchronous deletion and service statistics
 type URLStorage interface {
-	Save(ctx context.Context, url entity.URL) (entity.URL, error)
-	SaveBatch(ctx context.Context, urls []entity.URL) ([]entity.URL, error)
-	Get(ctx context.Context, id string) (entity.URL, error)
-	GetByUserID(ctx context.Context, userID string) ([]entity.URL, error)
+	service.URLStorage
 	DeleteBatch(ctx context.Context, userID string, ids []string) error
+	GetStats(ctx context.Context) (entity.Stats, error)
 }
 
 // Database checks database availability
@@ -32,18 +30,15 @@ type Database interface {
 }
 
 // Auditor receives successful request events
-type Auditor interface {
-	Notify(context.Context, audit.Event)
-}
+type Auditor = service.Auditor
 
 // Handler serves the URL shortener endpoints
 type Handler struct {
-	baseURL           string
+	shortener         *service.Shortener
 	storage           URLStorage
 	log               *zap.SugaredLogger
 	db                Database
 	deletes           chan deleteRequest
-	auditor           Auditor
 	deleteCtx         context.Context
 	cancelDelete      context.CancelFunc
 	deleteWorker      sync.WaitGroup
@@ -85,9 +80,18 @@ type deleteRequest struct {
 
 // New creates a URL shortener handler
 func New(baseURL string, storage URLStorage, log *zap.SugaredLogger, db Database, auditors ...Auditor) *Handler {
+	var auditor Auditor
+	if len(auditors) > 0 {
+		auditor = auditors[0]
+	}
+	return NewWithService(service.New(baseURL, storage, auditor), storage, log, db)
+}
+
+// NewWithService creates an HTTP handler using a shared shortener service
+func NewWithService(shortener *service.Shortener, storage URLStorage, log *zap.SugaredLogger, db Database) *Handler {
 	deleteCtx, cancelDelete := context.WithCancel(context.Background())
 	h := &Handler{
-		baseURL:      strings.TrimRight(baseURL, "/"),
+		shortener:    shortener,
 		storage:      storage,
 		log:          log,
 		db:           db,
@@ -95,10 +99,6 @@ func New(baseURL string, storage URLStorage, log *zap.SugaredLogger, db Database
 		deleteCtx:    deleteCtx,
 		cancelDelete: cancelDelete,
 	}
-	if len(auditors) > 0 {
-		h.auditor = auditors[0]
-	}
-
 	h.deleteWorker.Add(1)
 	go func() {
 		defer h.deleteWorker.Done()
@@ -131,7 +131,7 @@ func (h *Handler) ShortenURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	shortURL, err := h.createShortURL(r.Context(), string(body))
+	shortURL, err := h.shortener.ShortenURL(r.Context(), string(body))
 	if err != nil {
 		if errors.Is(err, entity.ErrURLAlreadyExists) {
 			w.Header().Set("Content-Type", "text/plain")
@@ -156,7 +156,7 @@ func (h *Handler) ShortenURLJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	shortURL, err := h.createShortURL(r.Context(), request.URL)
+	shortURL, err := h.shortener.ShortenURL(r.Context(), request.URL)
 	if err != nil {
 		if errors.Is(err, entity.ErrURLAlreadyExists) {
 			w.Header().Set("Content-Type", "application/json")
@@ -181,38 +181,22 @@ func (h *Handler) ShortenURLBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(request) == 0 {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-
-	urls := make([]entity.URL, 0, len(request))
-	userID, ok := auth.UserIDFromContext(r.Context())
-	if !ok {
-		w.WriteHeader(http.StatusUnauthorized)
-		return
-	}
-
+	originalURLs := make([]string, 0, len(request))
 	for _, item := range request {
-		originalURL := strings.TrimSpace(item.OriginalURL)
-		if originalURL == "" {
-			h.writeError(w, entity.NewInvalidURLError())
-			return
-		}
-		urls = append(urls, entity.URL{OriginalURL: originalURL, UserID: userID})
+		originalURLs = append(originalURLs, item.OriginalURL)
 	}
 
-	savedURLs, err := h.storage.SaveBatch(r.Context(), urls)
+	shortURLs, err := h.shortener.ShortenURLs(r.Context(), originalURLs)
 	if err != nil {
 		h.writeError(w, err)
 		return
 	}
 
-	response := make([]shortenBatchResponse, 0, len(savedURLs))
-	for i, savedURL := range savedURLs {
+	response := make([]shortenBatchResponse, 0, len(shortURLs))
+	for i, shortURL := range shortURLs {
 		response = append(response, shortenBatchResponse{
 			CorrelationID: request[i].CorrelationID,
-			ShortURL:      h.baseURL + "/" + savedURL.ID,
+			ShortURL:      shortURL,
 		})
 	}
 
@@ -223,13 +207,7 @@ func (h *Handler) ShortenURLBatch(w http.ResponseWriter, r *http.Request) {
 
 // GetUserURLs returns URLs created by the current user
 func (h *Handler) GetUserURLs(w http.ResponseWriter, r *http.Request) {
-	userID, ok := auth.UserIDFromContext(r.Context())
-	if !ok {
-		w.WriteHeader(http.StatusUnauthorized)
-		return
-	}
-
-	urls, err := h.storage.GetByUserID(r.Context(), userID)
+	urls, err := h.shortener.ListUserURLs(r.Context())
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -242,7 +220,7 @@ func (h *Handler) GetUserURLs(w http.ResponseWriter, r *http.Request) {
 	response := make([]userURLResponse, 0, len(urls))
 	for _, url := range urls {
 		response = append(response, userURLResponse{
-			ShortURL:    h.baseURL + "/" + url.ID,
+			ShortURL:    h.shortener.ShortURL(url.ID),
 			OriginalURL: url.OriginalURL,
 		})
 	}
@@ -280,21 +258,26 @@ func (h *Handler) DeleteUserURLs(w http.ResponseWriter, r *http.Request) {
 
 // GetURL redirects a short URL to its original address
 func (h *Handler) GetURL(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	if id == "" {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-
-	shortURL, err := h.storage.Get(r.Context(), id)
+	originalURL, err := h.shortener.ExpandURL(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		h.writeError(w, err)
 		return
 	}
 
-	w.Header().Set("Location", shortURL.OriginalURL)
+	w.Header().Set("Location", originalURL)
 	w.WriteHeader(http.StatusTemporaryRedirect)
-	h.notifyAudit(r.Context(), audit.ActionFollow, shortURL.OriginalURL)
+}
+
+// GetStats returns service statistics as JSON
+func (h *Handler) GetStats(w http.ResponseWriter, r *http.Request) {
+	stats, err := h.storage.GetStats(r.Context())
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(stats)
 }
 
 // PingDB reports database availability
@@ -313,44 +296,6 @@ func (h *Handler) PingDB(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusOK)
-}
-
-func (h *Handler) createShortURL(ctx context.Context, originalURL string) (string, error) {
-	originalURL = strings.TrimSpace(originalURL)
-	if originalURL == "" {
-		return "", entity.NewInvalidURLError()
-	}
-
-	userID, ok := auth.UserIDFromContext(ctx)
-	if !ok {
-		return "", entity.NewUserIDNotFoundError()
-	}
-
-	shortURL, err := h.storage.Save(ctx, entity.URL{OriginalURL: originalURL, UserID: userID})
-	if err != nil {
-		var alreadyExists *entity.URLAlreadyExistsError
-		if errors.As(err, &alreadyExists) {
-			return h.baseURL + "/" + alreadyExists.URL.ID, err
-		}
-		return "", err
-	}
-	h.notifyAudit(ctx, audit.ActionShorten, originalURL)
-
-	return h.baseURL + "/" + shortURL.ID, nil
-}
-
-func (h *Handler) notifyAudit(ctx context.Context, action audit.Action, originalURL string) {
-	if h.auditor == nil {
-		return
-	}
-
-	userID, _ := auth.UserIDFromContext(ctx)
-	h.auditor.Notify(ctx, audit.Event{
-		Timestamp: time.Now().Unix(),
-		Action:    action,
-		UserID:    userID,
-		URL:       originalURL,
-	})
 }
 
 func (h *Handler) scheduleDeleteURLs(userID string, ids []string) bool {
@@ -447,7 +392,7 @@ func (h *Handler) writeError(w http.ResponseWriter, err error) {
 		w.WriteHeader(http.StatusUnauthorized)
 	default:
 		if h.log != nil {
-			h.log.Infow("internal handler error", "error", err)
+			h.log.Errorw("internal handler error", "error", err)
 		}
 		w.WriteHeader(http.StatusInternalServerError)
 	}

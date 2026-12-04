@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/GLEZH/linkshrtservice/internal/auth"
+	"github.com/GLEZH/linkshrtservice/internal/entity"
 	"github.com/GLEZH/linkshrtservice/internal/handler"
 	"github.com/GLEZH/linkshrtservice/internal/repository"
 	"go.uber.org/zap"
@@ -39,7 +40,7 @@ func newTestRouter(t *testing.T) http.Handler {
 	t.Cleanup(func() {
 		_ = handlers.Close()
 	})
-	return newRouter(handlers, zap.NewNop().Sugar(), auth.NewManager("test-secret"))
+	return newRouter(handlers, zap.NewNop().Sugar(), auth.NewManager("test-secret"), "")
 }
 
 func newTestRouterWithDatabase(t *testing.T, db handler.Database) http.Handler {
@@ -53,7 +54,7 @@ func newTestRouterWithDatabase(t *testing.T, db handler.Database) http.Handler {
 	t.Cleanup(func() {
 		_ = handlers.Close()
 	})
-	return newRouter(handlers, zap.NewNop().Sugar(), auth.NewManager("test-secret"))
+	return newRouter(handlers, zap.NewNop().Sugar(), auth.NewManager("test-secret"), "")
 }
 
 func TestPrintBuildInfo(t *testing.T) {
@@ -813,5 +814,63 @@ func TestRunServerStopsHungRequestAfterTimeout(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("hung connection was not closed")
+	}
+}
+
+func TestRouterStats(t *testing.T) {
+	storage := repository.NewURLStorage()
+	if _, err := storage.SaveBatch(context.Background(), []entity.URL{
+		{OriginalURL: "https://example.com/1", UserID: "first"},
+		{OriginalURL: "https://example.com/2", UserID: "first"},
+		{OriginalURL: "https://example.com/3", UserID: "second"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	log := zap.NewNop().Sugar()
+	handlers := handler.New("http://localhost:8080", storage, log, nil)
+	t.Cleanup(func() { _ = handlers.Close() })
+	manager := auth.NewManager("test-secret")
+	// A token without a user must not affect access to internal statistics
+	token, err := manager.BuildToken("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name   string
+		subnet string
+		ip     string
+		want   int
+	}{
+		{name: "trusted client", subnet: "192.168.1.0/24", ip: "192.168.1.10", want: http.StatusOK},
+		{name: "untrusted client", subnet: "192.168.1.0/24", ip: "192.168.2.10", want: http.StatusForbidden},
+		{name: "missing IP", subnet: "192.168.1.0/24", want: http.StatusForbidden},
+		{name: "disabled by default", ip: "192.168.1.10", want: http.StatusForbidden},
+		{name: "disabled without IP", want: http.StatusForbidden},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			router := newRouter(handlers, log, manager, tt.subnet)
+			request := httptest.NewRequest(http.MethodGet, "/api/internal/stats", nil)
+			request.Header.Set("X-Real-IP", tt.ip)
+			request.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, request)
+			if recorder.Code != tt.want {
+				t.Fatalf("status = %d, want %d", recorder.Code, tt.want)
+			}
+			if tt.want != http.StatusOK {
+				return
+			}
+			if got := recorder.Header().Get("Content-Type"); got != "application/json" {
+				t.Errorf("Content-Type = %q, want application/json", got)
+			}
+			var stats map[string]int
+			if err := json.Unmarshal(recorder.Body.Bytes(), &stats); err != nil {
+				t.Fatal(err)
+			}
+			if len(stats) != 2 || stats["urls"] != 3 || stats["users"] != 2 {
+				t.Errorf("stats = %v, want urls:3 users:2", stats)
+			}
+		})
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/GLEZH/linkshrtservice/internal/handler"
 	"github.com/GLEZH/linkshrtservice/internal/middleware"
 	"github.com/GLEZH/linkshrtservice/internal/repository"
+	"github.com/GLEZH/linkshrtservice/internal/service"
 	"github.com/go-chi/chi/v5"
 	"go.uber.org/zap"
 )
@@ -77,7 +78,8 @@ func main() {
 		auditPublisher.Subscribe(audit.NewHTTPObserver(cfg.AuditURL, nil))
 	}
 
-	handlers := handler.New(cfg.BaseURL, storage, sugar, db, auditPublisher)
+	shortener := service.New(cfg.BaseURL, storage, auditPublisher)
+	handlers := handler.NewWithService(shortener, storage, sugar, db)
 	defer func() {
 		if err := handlers.Close(); err != nil {
 			sugar.Errorw("close handlers", "error", err)
@@ -92,17 +94,12 @@ func main() {
 		"enable_https", cfg.EnableHTTPS,
 	)
 
-	server := &http.Server{
-		Addr:    cfg.ServerAddress,
-		Handler: newRouter(handlers, sugar, auth.NewManager(cfg.AuthSecret)),
+	server, rpcServer, err := newServer(cfg, handlers, shortener, sugar)
+	if err != nil {
+		sugar.Errorw("init server", "error", err)
+		return
 	}
-	if cfg.EnableHTTPS {
-		server.TLSConfig, err = newTLSConfig(cfg.ServerAddress)
-		if err != nil {
-			sugar.Errorw("init TLS", "error", err)
-			return
-		}
-	}
+	defer rpcServer.GracefulStop()
 	shutdownCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT)
 	defer stop()
 
@@ -184,7 +181,7 @@ func newStorage(cfg *config.Config, db *database.DB, sugar *zap.SugaredLogger) (
 	return repository.NewURLStorage(), func() {}
 }
 
-func newRouter(handlers *handler.Handler, sugar *zap.SugaredLogger, authManager *auth.Manager) http.Handler {
+func newRouter(handlers *handler.Handler, sugar *zap.SugaredLogger, authManager *auth.Manager, trustedSubnet string) http.Handler {
 	router := chi.NewRouter()
 
 	router.NotFound(func(w http.ResponseWriter, r *http.Request) {
@@ -195,13 +192,23 @@ func newRouter(handlers *handler.Handler, sugar *zap.SugaredLogger, authManager 
 		w.WriteHeader(http.StatusBadRequest)
 	})
 
-	router.Post("/", handlers.ShortenURL)
-	router.Post("/api/shorten", handlers.ShortenURLJSON)
-	router.Post("/api/shorten/batch", handlers.ShortenURLBatch)
-	router.Get("/api/user/urls", handlers.GetUserURLs)
-	router.Delete("/api/user/urls", handlers.DeleteUserURLs)
-	router.Get("/ping", handlers.PingDB)
-	router.Get("/{id}", handlers.GetURL)
+	if trustedSubnet == "" {
+		router.Get("/api/internal/stats", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+		})
+	} else {
+		router.With(middleware.WithTrustedSubnet(trustedSubnet)).Get("/api/internal/stats", handlers.GetStats)
+	}
+	router.Group(func(router chi.Router) {
+		router.Use(authManager.WithAuth)
+		router.Post("/", handlers.ShortenURL)
+		router.Post("/api/shorten", handlers.ShortenURLJSON)
+		router.Post("/api/shorten/batch", handlers.ShortenURLBatch)
+		router.Get("/api/user/urls", handlers.GetUserURLs)
+		router.Delete("/api/user/urls", handlers.DeleteUserURLs)
+		router.Get("/ping", handlers.PingDB)
+		router.Get("/{id}", handlers.GetURL)
+	})
 
-	return middleware.WithLogging(middleware.WithGzip(authManager.WithAuth(router)), sugar)
+	return middleware.WithLogging(middleware.WithGzip(router), sugar)
 }

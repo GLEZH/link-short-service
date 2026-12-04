@@ -40,21 +40,15 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v2
 
-      - name: Download autotests binaries
-        uses: robinraju/release-downloader@v1.8
-        with:
-          repository: Yandex-Practicum/go-autotests
-          latest: true
-          fileName: "*"
-          out-file-path: .tools
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Setup autotest binary
+      - name: Build autotests binaries
+        env:
+          GOTOOLCHAIN: go1.27.0
         run: |
-          chmod -R +x $GITHUB_WORKSPACE/.tools
-          mv $GITHUB_WORKSPACE/.tools/shortenertest_v2 /usr/local/bin/shortenertest
-          mv $GITHUB_WORKSPACE/.tools/random /usr/local/bin/random
-          mv $GITHUB_WORKSPACE/.tools/wipedb /usr/local/bin/wipedb
+          git clone --depth 1 https://practicum.gitlab.yandexcloud.net/Yandex-Practicum/go-autotests.git /tmp/go-autotests
+          cd /tmp/go-autotests
+          go test -c -o /usr/local/bin/shortenertest ./cmd/shortenertest_v2/...
+          go build -buildvcs=false -o /usr/local/bin/random ./cmd/random
+          go build -buildvcs=false -o /usr/local/bin/wipedb ./cmd/wipedb
 
       - name: Setup go deps
         run: |
